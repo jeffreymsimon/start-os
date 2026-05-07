@@ -67,11 +67,25 @@ type BindOptionsByKnownProtocol =
       protocol: ProtocolsWithSslVariants
       preferredExternalPort?: number
       addSsl?: Partial<AddSslOptions>
+      /**
+       * Opt this binding into operator-managed source-CIDR ACL.
+       * When true, the operator can attach an additional CIDR allowlist
+       * via the `set-binding-source-acl` RPC; the allowlist supplements
+       * the default attached-subnet rule. Default: false.
+       */
+      allowSourceAcl?: boolean
     }
   | {
       protocol: NotProtocolsWithSslVariants
       preferredExternalPort?: number
       addSsl?: AddSslOptions
+      /**
+       * Opt this binding into operator-managed source-CIDR ACL.
+       * When true, the operator can attach an additional CIDR allowlist
+       * via the `set-binding-source-acl` RPC; the allowlist supplements
+       * the default attached-subnet rule. Default: false.
+       */
+      allowSourceAcl?: boolean
     }
 export type BindOptionsByProtocol =
   | BindOptionsByKnownProtocol
@@ -121,12 +135,16 @@ export class MultiHost {
       preferredExternalPort: number
       addSsl: AddSslOptions | null
       secure: { ssl: boolean } | null
+      allowSourceAcl?: boolean
     },
   ) {
     const binderOptions = {
       id: this.options.id,
       internalPort,
-      ...options,
+      preferredExternalPort: options.preferredExternalPort,
+      addSsl: options.addSsl,
+      secure: options.secure,
+      allowSourceAcl: options.allowSourceAcl ?? false,
     }
     await this.options.effects.bind(binderOptions)
 
@@ -170,6 +188,7 @@ export class MultiHost {
       preferredExternalPort,
       addSsl,
       secure,
+      allowSourceAcl: ('allowSourceAcl' in options && options.allowSourceAcl) || false,
     })
 
     return new Origin(this, internalPort, options.protocol, sslProto)
