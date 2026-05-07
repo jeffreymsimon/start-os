@@ -4,6 +4,7 @@ use std::str::FromStr;
 
 use clap::Parser;
 use clap::builder::ValueParserFactory;
+use ipnet::Ipv4Net;
 use rpc_toolkit::{Context, Empty, HandlerArgs, HandlerExt, ParentHandler, from_fn_async};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -56,6 +57,12 @@ pub struct DerivedAddressInfo {
     pub disabled: BTreeSet<(InternedString, u16)>,
     /// COMPUTED: NetServiceData::update — all possible addresses for this binding
     pub available: BTreeSet<HostnameInfo>,
+    /// User override: additional source-CIDR allowlist for this binding.
+    /// Each entry produces an extra DNAT rule scoped to that source subnet,
+    /// in addition to the default attached-subnet rule. IPv4 only for v1.
+    /// Only honored when `BindOptions.allow_source_acl == true`.
+    #[serde(default)]
+    pub source_acl: Vec<Ipv4Net>,
 }
 
 impl DerivedAddressInfo {
@@ -226,6 +233,15 @@ pub struct BindOptions {
     pub preferred_external_port: u16,
     pub add_ssl: Option<AddSslOptions>,
     pub secure: Option<Security>,
+    /// When `true`, the operator can attach an additional source-CIDR
+    /// allowlist to this binding via the `set-binding-source-acl` RPC.
+    /// The allowlist supplements (does not replace) the default
+    /// attached-subnet rule, letting flow-collector / syslog / DNS-style
+    /// services receive traffic from non-attached subnets while preserving
+    /// the original sender IP. When `false` or absent, the binding has no
+    /// operator-controlled ACL surface (current behavior).
+    #[serde(default)]
+    pub allow_source_acl: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, TS)]
@@ -334,6 +350,23 @@ pub fn binding<C: Context, Kind: HostApiKind>()
                 .with_inherited(Kind::inheritance)
                 .no_display()
                 .with_about("about.set-address-enabled-for-binding")
+                .with_call_remote::<CliContext>(),
+        )
+        .subcommand(
+            "set-binding-source-acl",
+            from_fn_async(set_binding_source_acl::<Kind>)
+                .with_metadata("sync_db", Value::Bool(true))
+                .with_inherited(Kind::inheritance)
+                .no_display()
+                .with_about("about.set-binding-source-acl")
+                .with_call_remote::<CliContext>(),
+        )
+        .subcommand(
+            "list-binding-source-acl",
+            from_fn_async(list_binding_source_acl::<Kind>)
+                .with_inherited(Kind::inheritance)
+                .with_display_serializable()
+                .with_about("about.list-binding-source-acl")
                 .with_call_remote::<CliContext>(),
         )
 }
@@ -470,4 +503,70 @@ pub async fn set_address_enabled<Kind: HostApiKind>(
         .await
         .result?;
     Ok(())
+}
+
+#[derive(Deserialize, Serialize, Parser, TS)]
+#[group(skip)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct BindingSetSourceAclParams {
+    #[arg(help = "help.arg.internal-port")]
+    internal_port: u16,
+    /// CIDRs (IPv4) to set as the source allowlist for this binding.
+    /// Replaces the existing list. Pass an empty list to clear.
+    #[arg(long = "cidr", help = "help.arg.cidrs")]
+    cidrs: Vec<Ipv4Net>,
+}
+
+pub async fn set_binding_source_acl<Kind: HostApiKind>(
+    ctx: RpcContext,
+    BindingSetSourceAclParams {
+        internal_port,
+        cidrs,
+    }: BindingSetSourceAclParams,
+    inheritance: Kind::Inheritance,
+) -> Result<(), Error> {
+    ctx.db
+        .mutate(|db| {
+            Kind::host_for(&inheritance, db)?
+                .as_bindings_mut()
+                .mutate(|b| {
+                    let bind = b.get_mut(&internal_port).or_not_found(internal_port)?;
+                    if !bind.options.allow_source_acl {
+                        return Err(Error::new(
+                            eyre!(
+                                "binding for port {} does not opt into source ACL (BindOptions.allow_source_acl is false)",
+                                internal_port
+                            ),
+                            ErrorKind::InvalidRequest,
+                        ));
+                    }
+                    bind.addresses.source_acl = cidrs;
+                    Ok(())
+                })
+        })
+        .await
+        .result?;
+    Ok(())
+}
+
+#[derive(Deserialize, Serialize, Parser, TS)]
+#[group(skip)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct BindingListSourceAclParams {
+    #[arg(help = "help.arg.internal-port")]
+    internal_port: u16,
+}
+
+pub async fn list_binding_source_acl<Kind: HostApiKind>(
+    ctx: RpcContext,
+    BindingListSourceAclParams { internal_port }: BindingListSourceAclParams,
+    inheritance: Kind::Inheritance,
+) -> Result<Vec<Ipv4Net>, Error> {
+    let bindings = Kind::host_for(&inheritance, &mut ctx.db.peek().await)?
+        .as_bindings()
+        .de()?;
+    let bind = bindings.get(&internal_port).or_not_found(internal_port)?;
+    Ok(bind.addresses.source_acl.clone())
 }

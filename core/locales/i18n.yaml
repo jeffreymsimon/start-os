@@ -2864,6 +2864,13 @@ help.arg.binding-enabled:
   fr_FR: "Activer ou désactiver cette liaison"
   pl_PL: "Włącz lub wyłącz to powiązanie"
 
+help.arg.cidrs:
+  en_US: "IPv4 CIDR(s) to allow as additional source subnets for this binding (replaces existing list)"
+  de_DE: "IPv4-CIDR(s), die als zusätzliche Quell-Subnetze für diese Bindung zugelassen werden (ersetzt die bestehende Liste)"
+  es_ES: "CIDR(s) IPv4 a permitir como subredes de origen adicionales para este vínculo (reemplaza la lista existente)"
+  fr_FR: "CIDR(s) IPv4 à autoriser comme sous-réseaux sources supplémentaires pour cette liaison (remplace la liste existante)"
+  pl_PL: "CIDR(y) IPv4 do dopuszczenia jako dodatkowe podsieci źródłowe dla tego powiązania (zastępuje istniejącą listę)"
+
 help.arg.cert-subject-alt-names:
   en_US: "Subject Alternative Name(s) for certificate"
   de_DE: "Alternative Subjektnamen für das Zertifikat"
@@ -5210,6 +5217,13 @@ about.list-bindings-for-host:
   fr_FR: "Lister les liaisons d'un hôte"
   pl_PL: "Wyświetl powiązania dla hosta"
 
+about.list-binding-source-acl:
+  en_US: "List the source-CIDR allowlist for a binding"
+  de_DE: "Quell-CIDR-Zulassungsliste für eine Bindung auflisten"
+  es_ES: "Listar la lista de CIDR de origen permitidos de un vínculo"
+  fr_FR: "Lister la liste d'autorisation des CIDR sources d'une liaison"
+  pl_PL: "Wyświetl listę dozwolonych CIDR źródłowych dla powiązania"
+
 about.list-devices-in-subnet:
   en_US: "List devices in a subnet"
   de_DE: "Geräte in einem Subnetz auflisten"
@@ -5769,6 +5783,13 @@ about.set-address-enabled-for-binding:
   es_ES: "Establecer una dirección de gateway habilitada para un vínculo"
   fr_FR: "Définir une adresse de passerelle activée pour une liaison"
   pl_PL: "Ustaw adres bramy jako włączony dla powiązania"
+
+about.set-binding-source-acl:
+  en_US: "Set the source-CIDR allowlist for a binding"
+  de_DE: "Quell-CIDR-Zulassungsliste für eine Bindung festlegen"
+  es_ES: "Establecer la lista de CIDR de origen permitidos para un vínculo"
+  fr_FR: "Définir la liste d'autorisation des CIDR sources pour une liaison"
+  pl_PL: "Ustaw listę dozwolonych CIDR źródłowych dla powiązania"
 
 about.set-country:
   en_US: "Set the country"
