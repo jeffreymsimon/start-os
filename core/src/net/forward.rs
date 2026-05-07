@@ -36,14 +36,20 @@ pub struct ForwardRequirements {
     pub public_gateways: BTreeSet<GatewayId>,
     pub private_ips: BTreeSet<IpAddr>,
     pub secure: bool,
+    /// Operator-managed source-CIDR allowlist (IPv4 only for v1).
+    /// Each entry produces an additional DNAT rule scoped to that
+    /// source subnet, in addition to the default attached-subnet rule.
+    /// Populated from `DerivedAddressInfo.source_acl` when
+    /// `BindOptions.allow_source_acl == true`.
+    pub extra_source_cidrs: Vec<Ipv4Net>,
 }
 
 impl std::fmt::Display for ForwardRequirements {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "ForwardRequirements {{ public: {:?}, private: {:?}, secure: {} }}",
-            self.public_gateways, self.private_ips, self.secure
+            "ForwardRequirements {{ public: {:?}, private: {:?}, secure: {}, extra_source_cidrs: {:?} }}",
+            self.public_gateways, self.private_ips, self.secure, self.extra_source_cidrs
         )
     }
 }
@@ -130,9 +136,17 @@ struct ForwardMapping {
     rc: Weak<()>,
 }
 
+/// Composite key for the forward state map. The base case is keying by
+/// source `SocketAddrV4` alone (one rule per source); when an operator-
+/// supplied source CIDR allowlist is in play, the same source can have
+/// multiple coexisting rules — one per CIDR — so we include the
+/// `src_filter` in the key. `None` is the attached-subnet (or any-source)
+/// rule; `Some(net)` is one rule per operator CIDR.
+type ForwardKey = (SocketAddrV4, Option<IpNet>);
+
 #[derive(Default)]
 struct PortForwardState {
-    mappings: BTreeMap<SocketAddrV4, ForwardMapping>, // source -> target
+    mappings: BTreeMap<ForwardKey, ForwardMapping>,
 }
 
 impl PortForwardState {
@@ -143,8 +157,9 @@ impl PortForwardState {
         target_prefix: u8,
         src_filter: Option<IpNet>,
     ) -> Result<Arc<()>, Error> {
-        if let Some(existing) = self.mappings.get_mut(&source) {
-            if existing.target == target && existing.src_filter == src_filter {
+        let key: ForwardKey = (source, src_filter);
+        if let Some(existing) = self.mappings.get_mut(&key) {
+            if existing.target == target {
                 if let Some(existing_rc) = existing.rc.upgrade() {
                     return Ok(existing_rc);
                 } else {
@@ -153,8 +168,8 @@ impl PortForwardState {
                     return Ok(rc);
                 }
             } else {
-                // Different target or src_filter, need to remove old and add new
-                if let Some(mapping) = self.mappings.remove(&source) {
+                // Different target for the same (source, src_filter); remove old.
+                if let Some(mapping) = self.mappings.remove(&key) {
                     unforward(
                         mapping.source,
                         mapping.target,
@@ -169,7 +184,7 @@ impl PortForwardState {
         let rc = Arc::new(());
         forward(source, target, target_prefix, src_filter.as_ref()).await?;
         self.mappings.insert(
-            source,
+            key,
             ForwardMapping {
                 source,
                 target,
@@ -183,15 +198,15 @@ impl PortForwardState {
     }
 
     async fn gc(&mut self) -> Result<(), Error> {
-        let to_remove: Vec<SocketAddrV4> = self
+        let to_remove: Vec<ForwardKey> = self
             .mappings
             .iter()
             .filter(|(_, mapping)| mapping.rc.strong_count() == 0)
-            .map(|(source, _)| *source)
+            .map(|(key, _)| *key)
             .collect();
 
-        for source in to_remove {
-            if let Some(mapping) = self.mappings.remove(&source) {
+        for key in to_remove {
+            if let Some(mapping) = self.mappings.remove(&key) {
                 unforward(
                     mapping.source,
                     mapping.target,
@@ -205,10 +220,13 @@ impl PortForwardState {
     }
 
     fn dump(&self) -> BTreeMap<SocketAddrV4, SocketAddrV4> {
+        // Public dump still keyed by source only — the source-CIDR distinction
+        // is internal to the controller. If two mappings share a source the
+        // last one wins; this is consistent with the pre-ACL behavior.
         self.mappings
             .iter()
             .filter(|(_, mapping)| mapping.rc.strong_count() > 0)
-            .map(|(source, mapping)| (*source, mapping.target))
+            .map(|((source, _), mapping)| (*source, mapping.target))
             .collect()
     }
 }
@@ -408,8 +426,13 @@ struct InterfaceForwardRequest {
 struct InterfaceForwardEntry {
     external: u16,
     targets: BTreeMap<ForwardRequirements, (SocketAddrV4, u8, Weak<()>)>,
-    // Maps source SocketAddr -> strong reference for the forward created in PortForwardController
+    // Maps source SocketAddr -> strong reference for the attached-subnet forward
+    // created in PortForwardController.
     forwards: BTreeMap<SocketAddrV4, Arc<()>>,
+    // Maps (source SocketAddr, CIDR) -> strong reference for additional
+    // operator-supplied source-CIDR forwards. One entry per (addr, CIDR)
+    // combination, distinct from the attached-subnet forward in `forwards`.
+    cidr_forwards: BTreeMap<(SocketAddrV4, Ipv4Net), Arc<()>>,
 }
 
 impl IdOrdItem for InterfaceForwardEntry {
@@ -427,6 +450,7 @@ impl InterfaceForwardEntry {
             external,
             targets: BTreeMap::new(),
             forwards: BTreeMap::new(),
+            cidr_forwards: BTreeMap::new(),
         }
     }
 
@@ -436,6 +460,8 @@ impl InterfaceForwardEntry {
         port_forward: &PortForwardController,
     ) -> Result<(), Error> {
         let mut keep = BTreeSet::<SocketAddrV4>::new();
+        // (addr, cidr) pairs for which we want to keep an extra forward rule
+        let mut keep_cidr = BTreeSet::<(SocketAddrV4, Ipv4Net)>::new();
 
         for (gw_id, info) in ip_info.iter() {
             if let Some(ip_info) = &info.ip_info {
@@ -467,6 +493,27 @@ impl InterfaceForwardEntry {
                                 .add_forward(addr, *target, *target_prefix, src_filter)
                                 .await?;
                             self.forwards.insert(addr, fwd_rc);
+
+                            // Operator-managed source-CIDR allowlist: one extra
+                            // forward per CIDR, scoped to that source subnet.
+                            // Independent of the attached-subnet rule above.
+                            for cidr in &reqs.extra_source_cidrs {
+                                let key = (addr, *cidr);
+                                if keep_cidr.contains(&key) {
+                                    continue;
+                                }
+                                let cidr_rc = port_forward
+                                    .add_forward(
+                                        addr,
+                                        *target,
+                                        *target_prefix,
+                                        Some(IpNet::V4(*cidr)),
+                                    )
+                                    .await?;
+                                self.cidr_forwards.insert(key, cidr_rc);
+                                keep_cidr.insert(key);
+                            }
+
                             break;
                         }
                     }
@@ -476,6 +523,7 @@ impl InterfaceForwardEntry {
 
         // Remove forwards that should no longer exist (drops the strong references)
         self.forwards.retain(|addr, _| keep.contains(addr));
+        self.cidr_forwards.retain(|key, _| keep_cidr.contains(key));
 
         Ok(())
     }

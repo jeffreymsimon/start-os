@@ -328,6 +328,15 @@ impl NetServiceData {
                     .filter_map(|gw| net_ifaces.get(gw).and_then(|i| i.ip_info.as_ref()))
                     .flat_map(|ip| ip.subnets.iter().map(|s| s.addr()))
                     .collect();
+                // Operator-managed source-CIDR allowlist. Only populated when
+                // the package opted in via `BindOptions.allow_source_acl`;
+                // otherwise the operator-supplied `source_acl` is ignored
+                // (defense in depth — the RPC handler already enforces this).
+                let extra_source_cidrs = if bind.options.allow_source_acl {
+                    bind.addresses.source_acl.clone()
+                } else {
+                    Vec::new()
+                };
                 forwards.insert(
                     external,
                     (
@@ -336,6 +345,7 @@ impl NetServiceData {
                             public_gateways: fwd_public,
                             private_ips: fwd_private,
                             secure: bind.options.secure.is_some(),
+                            extra_source_cidrs,
                         },
                     ),
                 );
