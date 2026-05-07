@@ -81,6 +81,7 @@ impl Public {
                                             auth: None,
                                         }),
                                         secure: None,
+                                        allow_source_acl: false,
                                     },
                                     net: NetInfo {
                                         assigned_port: None,

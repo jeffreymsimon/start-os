@@ -61,7 +61,10 @@ pub struct DerivedAddressInfo {
     /// Each entry produces an extra DNAT rule scoped to that source subnet,
     /// in addition to the default attached-subnet rule. IPv4 only for v1.
     /// Only honored when `BindOptions.allow_source_acl == true`.
+    /// Wire format is a `string[]` of canonical CIDRs (e.g. `["10.0.0.0/8"]`)
+    /// since `ipnet::Ipv4Net` does not implement `ts_rs::TS`.
     #[serde(default)]
+    #[ts(type = "string[]")]
     pub source_acl: Vec<Ipv4Net>,
 }
 
@@ -514,7 +517,9 @@ pub struct BindingSetSourceAclParams {
     internal_port: u16,
     /// CIDRs (IPv4) to set as the source allowlist for this binding.
     /// Replaces the existing list. Pass an empty list to clear.
+    /// Wire format is `string[]` of canonical CIDRs.
     #[arg(long = "cidr", help = "help.arg.cidrs")]
+    #[ts(type = "string[]")]
     cidrs: Vec<Ipv4Net>,
 }
 
